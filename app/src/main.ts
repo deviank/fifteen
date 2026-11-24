@@ -12,9 +12,13 @@ const PEEK_MAX_MS = 1020;
 const HIDE_MIN_MS = 520;
 const HIDE_MAX_MS = 760;
 const FIRST_HIDE_MS = 380;
+const GRACE_MS = 200;
+const HIT_PAD = 22;
+const MIN_HIT_RADIUS = 24;
+const EDGE_FORGIVE = 18;
 
 type Phase = "ready" | "playing" | "over";
-type Cover = "hidden" | "peek";
+type Cover = "hidden" | "peek" | "closing";
 type PuffSpec = { x: number; y: number; r: number };
 type CloudSpec = { speed: number; phase: number; amp: number; puffs: PuffSpec[] };
 type Circle = { cx: number; cy: number; r: number; index: number };
@@ -109,6 +113,12 @@ let circles: Circle[] = [];
 
 window.addEventListener("keydown", (event) => {
   keysDown.add(event.key);
+  if (event.repeat) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.target === action) return;
+  if (!hitWindowOpen()) return;
+  event.preventDefault();
+  scoreHit();
 });
 
 window.addEventListener("keyup", (event) => {
@@ -121,7 +131,7 @@ action.addEventListener("click", () => {
   startRound();
 });
 
-target.addEventListener("click", onHit);
+arena.addEventListener("pointerdown", onPointerDown, true);
 
 arena.addEventListener("contextmenu", (event) => {
   event.preventDefault();
@@ -136,7 +146,7 @@ new ResizeObserver(() => {
   if (phase !== "playing") return;
   const now = performance.now();
   circles = layoutClouds(now);
-  if (cover === "peek") {
+  if (cover === "peek" || cover === "closing") {
     if (!placePeek()) beginHide(now, 400);
   } else {
     placeHidden();
@@ -180,23 +190,28 @@ function tick(now: number): void {
   renderClock(left);
   circles = layoutClouds(now);
   followCloud();
-  if (now >= coverUntil) {
-    if (cover === "hidden") beginPeek(now);
-    else beginHide(now);
+  if (cover === "peek" && now >= coverUntil) {
+    cover = "closing";
+    app.dataset.cover = cover;
+    coverUntil = now + GRACE_MS;
+  } else if (cover === "closing" && now >= coverUntil) {
+    beginHide(now);
+  } else if (cover === "hidden" && now >= coverUntil) {
+    beginPeek(now);
   }
   frame = requestAnimationFrame(tick);
 }
 
-function onHit(event: Event): void {
-  if (phase !== "playing" || !acceptHits || cover !== "peek") return;
-  if (event instanceof PointerEvent && event.pointerType !== "") {
-    if (event.button !== 0) return;
-    const board = arena.getBoundingClientRect();
-    const x = event.clientX - board.left;
-    const y = event.clientY - board.top;
-    if (pointInCloud(x, y)) return;
-  }
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  if (!hitWindowOpen()) return;
+  if (!pointerHitsMark(event.clientX, event.clientY)) return;
   event.preventDefault();
+  scoreHit();
+}
+
+function scoreHit(): void {
+  if (!hitWindowOpen()) return;
   score += 1;
   scoreEl.textContent = String(score);
   live.textContent = score === 1 ? "1 tap." : `${score} taps.`;
@@ -207,6 +222,32 @@ function onHit(event: Event): void {
     mark.top - board.top + mark.height / 2,
   );
   beginHide(performance.now());
+}
+
+function hitWindowOpen(): boolean {
+  return phase === "playing" && acceptHits && (cover === "peek" || cover === "closing");
+}
+
+function pointerHitsMark(clientX: number, clientY: number): boolean {
+  const mark = target.getBoundingClientRect();
+  const board = arena.getBoundingClientRect();
+  const cx = mark.left + mark.width / 2 - board.left;
+  const cy = mark.top + mark.height / 2 - board.top;
+  const visualR = mark.width / 2;
+  const hitR = Math.max(visualR + HIT_PAD, MIN_HIT_RADIUS);
+  const x = clientX - board.left;
+  const y = clientY - board.top;
+  if (Math.hypot(x - cx, y - cy) > hitR) return false;
+  return cloudDepth(x, y) <= EDGE_FORGIVE;
+}
+
+function cloudDepth(x: number, y: number): number {
+  let depth = 0;
+  for (const circle of circles) {
+    const inside = circle.r - Math.hypot(x - circle.cx, y - circle.cy);
+    if (inside > depth) depth = inside;
+  }
+  return depth;
 }
 
 function finishRound(): void {
